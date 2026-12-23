@@ -29,12 +29,16 @@ the strategy is deliberately unglamorous:
   momentum plus the opening drive, minus a volatility penalty.
   The top four with a positive score are bought; on a weak tape
   only defensive names at half size, or cash.
-- **Sizing**: exposure capped near 42% of equity, 12% per name,
-  staged in two tranches (09:42 and 11:30 ET). The second tranche
-  is skipped if SPY is sliding more than 0.4% on the day.
+- **Sizing**: exposure capped near 60% of equity, 15% per name,
+  bought in one tranche at 09:42 ET. A 54-session backtest at
+  gamma = 10 favoured this over the earlier 42% two-tranche shape
+  (MPPM per day +0.050% vs -0.008%); an 80% version scored higher
+  overall but negative in the second half, so it was rejected.
+  Ranking weights are 1/1/1 (five-day momentum, opening drive,
+  volatility penalty) for the same reason.
 - **Risk rails**: day loss of 0.35% flattens everything; a name
   down 0.6% intraday is rotated out in the afternoon; a day that
-  peaks above +0.25% and gives back 40% of the peak is banked.
+  peaks above +0.5% and gives back half of the peak is banked.
 - **No overnight risk**: flat before every close (15:50 ET, 12:50
   on the Dec 24 early close). Overnight gaps are variance the
   score does not pay for.

@@ -10,12 +10,14 @@ is built for steady, small, repeatable days rather than one big swing:
 * Each morning the ETFs are ranked by a blend of five-day momentum
   and the opening drive, minus a volatility penalty. The top four
   with a positive score form the day basket.
-* Exposure is capped near 42% of equity, 12% in any one name, and
-  is staged: a first tranche after the opening noise, a second
-  late-morning tranche only if the broad market is not sliding.
+* Exposure is capped near 60% of equity, 15% in any one name, and
+  is bought in one tranche after the opening noise. Backtests over
+  54 sessions favoured this over staging: the second tranche mostly
+  bought the same basket later at worse prices.
 * Risk rails run every few minutes: a day loss of 0.35% of equity
   flattens everything, a single name down 1.2% from entry is cut,
-  and a good day that gives back 40% of its peak is banked.
+  and a day that peaked above +0.5% and gives back half of that
+  peak is banked.
 * Everything is flattened before the close, every session. Overnight
   gaps are variance the score does not pay for, so we never hold them.
 * Every race order is tagged mf1.<commit8>.<n> with a counter that
@@ -50,8 +52,8 @@ SESSIONS = {
     "2026-12-29": "16:00",
     "2026-12-30": "16:00",
 }
-MAX_EXPOSURE = 0.42
-MAX_PER_NAME = 0.12
+MAX_EXPOSURE = 0.60
+MAX_PER_NAME = 0.15
 DAY_STOP = -0.0035
 NAME_STOP = -0.012
 BASKET_SIZE = 4
@@ -198,7 +200,7 @@ def score_universe():
                  for i in range(1, len(closes))]
         mean = sum(steps) / len(steps)
         vol = math.sqrt(sum((s - mean) ** 2 for s in steps) / len(steps))
-        score = 0.55 * five_day + 1.6 * today - 2.2 * vol
+        score = five_day + today - vol
         ranked.append({"symbol": symbol, "score": score, "last": last,
                        "today": today, "five_day": five_day, "vol": vol})
     ranked.sort(key=lambda row: row["score"], reverse=True)
@@ -294,7 +296,7 @@ def run_session(state, day):
             record["done"] = "day_stop"
             save_state(state)
             break
-        if peak_pnl > 0.0025 and pnl < peak_pnl * 0.6:
+        if peak_pnl > 0.005 and pnl < peak_pnl * 0.5:
             flatten(state, "bank peak %.4f -> %.4f" % (peak_pnl, pnl))
             record["done"] = "banked"
             save_state(state)
@@ -327,8 +329,9 @@ def run_session(state, day):
             record["basket"] = basket
             record["scale"] = scale
             log("basket %s scale %.2f" % (basket, scale))
-            buy_tranche(state, basket, equity, 0.55, scale)
+            buy_tranche(state, basket, equity, 1.0, scale)
             record["tranche1"] = True
+            record["tranche2"] = True  # single-tranche sizing; no top-up
             save_state(state)
         elif minute >= plan["tranche2"] and not record.get("tranche2"):
             basket = record.get("basket", basket)

@@ -92,8 +92,16 @@ def api(method, path, body=None):
             "User-Agent": "Mozilla/5.0 (Meridian Week Alpha)",
         },
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    last_error = None
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except Exception as error:  # venue drops connections; retry calmly
+            last_error = error
+            log("api retry %d %s %s: %s" % (attempt + 1, method, path, error))
+            time.sleep(3 * (attempt + 1))
+    raise last_error
 
 
 def equity_now():
@@ -366,10 +374,18 @@ def main():
     log("Meridian Week Alpha up; counter=%d dry=%s"
         % (state["counter"], DRY_RUN))
     while True:
-        today = et_now().strftime("%Y-%m-%d")
-        if today in SESSIONS:
+        now = et_now()
+        today = now.strftime("%Y-%m-%d")
+        minute = now.hour * 60 + now.minute
+        if today in SESSIONS and minute >= 9 * 60 + 35:
             if not state["days"].get(today, {}).get("done"):
-                run_session(state, today)
+                try:
+                    run_session(state, today)
+                except Exception as error:
+                    # Never die for the week over one bad call: log, wait,
+                    # and re-enter; state flags prevent replayed tranches.
+                    log("session error %s: %s" % (today, error))
+                    time.sleep(120)
         if today > max(SESSIONS):
             log("all sessions complete")
             return 0

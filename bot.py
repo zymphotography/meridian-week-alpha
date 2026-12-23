@@ -1,10 +1,12 @@
+"""Live bot for make.fun predicted-stocks-week-01 (predicted.gg paper trading, MPPM gamma=10)."""
+
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
 import sys
 import time
 import urllib.request
-from datetime import datetime, timedelta, timezone
 
 API = "https://api.predicted.gg"
 UNIVERSE = ["SPY", "QQQ", "IWM", "DIA", "XLK", "XLF", "XLE", "XLV", "XLP", "XLU"]
@@ -40,9 +42,9 @@ def load_state():
 
 
 def save_state(state):
-    tmp = f"{STATE_FILE}.tmp"
+    tmp = f"{STATE_FILE}.tmp.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
+        json.dump(state, f, indent=2, sort_keys=True)
     os.replace(tmp, STATE_FILE)
 
 
@@ -51,25 +53,26 @@ def et_now():
 
 
 def api(method, path, body=None):
+    key = os.environ.get("CT_API_KEY", "")
     url = f"{API}{path}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {
-        "Authorization": f"Bearer {os.environ['CT_API_KEY']}",
-        "User-Agent": UA,
+        "Authorization": f"Bearer {key}",
         "Accept": "application/json",
+        "User-Agent": UA,
     }
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode("utf-8")
+    if data is not None:
         headers["Content-Type"] = "application/json"
+
     last_err = None
     for attempt in range(4):
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=20) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else {}
-        except Exception as exc:
-            last_err = exc
+        except Exception as err:
+            last_err = err
             if attempt < 3:
                 time.sleep(1.5 * (attempt + 1))
     raise last_err
@@ -80,10 +83,10 @@ def equity_now():
 
 
 def positions_now():
-    data = api("GET", "/v1/positions")
+    items = api("GET", "/v1/positions").get("items", [])
     out = {}
-    for item in data.get("items", []):
-        qty = float(item.get("qty", 0))
+    for item in items:
+        qty = float(item.get("qty", 0) or 0)
         if qty != 0:
             out[item["symbol"]] = item
     return out
@@ -91,15 +94,15 @@ def positions_now():
 
 def chart(symbol):
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=15m&range=5d"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    result = payload["chart"]["result"][0]
-    stamps_raw = result.get("timestamp") or []
-    closes_raw = result["indicators"]["quote"][0].get("close") or []
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    result = data["chart"]["result"][0]
+    raw_stamps = result.get("timestamp") or []
+    raw_closes = result["indicators"]["quote"][0].get("close") or []
     closes = []
     stamps = []
-    for c, s in zip(closes_raw, stamps_raw):
+    for c, s in zip(raw_closes, raw_stamps):
         if c is not None:
             closes.append(float(c))
             stamps.append(int(s))
@@ -107,15 +110,15 @@ def chart(symbol):
 
 
 def today_return(closes, stamps):
-    if not closes or len(closes) != len(stamps):
+    if len(closes) < 2 or len(closes) != len(stamps):
         return None
-    last_day = (datetime.fromtimestamp(stamps[-1], tz=timezone.utc) - timedelta(hours=5)).date()
+    last_date = datetime.fromtimestamp(stamps[-1] - 5 * 3600, tz=timezone.utc).date()
     prev_close = None
-    for c, s in zip(closes, stamps):
-        d = (datetime.fromtimestamp(s, tz=timezone.utc) - timedelta(hours=5)).date()
-        if d < last_day:
+    for c, s in zip(closes[:-1], stamps[:-1]):
+        bar_date = datetime.fromtimestamp(s - 5 * 3600, tz=timezone.utc).date()
+        if bar_date < last_date:
             prev_close = c
-    if prev_close is None or prev_close == 0:
+    if prev_close is None or prev_close <= 0:
         return None
     return closes[-1] / prev_close - 1.0
 
@@ -129,11 +132,15 @@ def score_universe():
                 log(f"skip {sym}: only {len(closes)} closes")
                 continue
             five = closes[-1] / closes[0] - 1.0
-            tret = today_return(closes, stamps)
-            today = 0.0 if tret is None else tret
-            rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
-            mean = sum(rets) / len(rets)
-            vol = math.sqrt(sum((r - mean) ** 2 for r in rets) / (len(rets) - 1))
+            today = today_return(closes, stamps)
+            if today is None:
+                today = 0.0
+            rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes)) if closes[i - 1] > 0 and closes[i] > 0]
+            if len(rets) < 2:
+                log(f"skip {sym}: insufficient valid returns")
+                continue
+            mean_r = sum(rets) / len(rets)
+            vol = math.sqrt(sum((r - mean_r) ** 2 for r in rets) / (len(rets) - 1))
             score = five + today - vol
             ranked.append({
                 "symbol": sym,
@@ -142,27 +149,30 @@ def score_universe():
                 "today": today,
                 "vol": vol,
             })
-        except Exception as exc:
-            log(f"score_universe failed for {sym}: {exc}")
+        except Exception as err:
+            log(f"chart/score failed for {sym}: {err}")
     ranked.sort(key=lambda x: x["score"], reverse=True)
     return ranked
 
 
 def pick_basket(ranked):
-    pos = [r["symbol"] for r in ranked if r["score"] > 0]
-    if len(pos) >= 2:
-        return pos[:BASKET_SIZE], 1.0
-    defs = [r["symbol"] for r in ranked if r["symbol"] in DEFENSIVE and r["today"] > -0.002]
-    if defs:
-        return defs[:BASKET_SIZE], 0.5
+    positive = [r["symbol"] for r in ranked if r["score"] > 0]
+    if len(positive) >= 2:
+        return positive[:BASKET_SIZE], 1.0
+    defensive = [
+        r["symbol"]
+        for r in ranked
+        if r["symbol"] in DEFENSIVE and r["today"] > -0.002
+    ][:4]
+    if defensive:
+        return defensive, 0.5
     return [], 0.0
 
 
-
 def next_tag(state):
-    state["counter"] = int(state.get("counter", 0)) + 1
-    commit8 = os.environ.get("COMMIT8", "")[:8]
-    return "mf1.%s.%d" % (commit8, state["counter"])
+    state["counter"] = state.get("counter", 0) + 1
+    commit = os.environ.get("COMMIT8", "")[:8]
+    return "mf1.%s.%d" % (commit, state["counter"])
 
 
 def send_order(state, symbol, side, notional=None, qty=None):
@@ -179,11 +189,11 @@ def send_order(state, symbol, side, notional=None, qty=None):
     if notional is not None:
         body["notional"] = "%.2f" % float(notional)
     elif qty is not None:
-        body["qty"] = ("%f" % float(qty)).rstrip("0").rstrip(".")
+        body["qty"] = ("%.8f" % float(qty)).rstrip("0").rstrip(".")
     if DRY_RUN:
         log(f"DRY_RUN order {side} {symbol} tag={tag} body={body}")
         return {"status": "dry"}
-    order = api("POST", "/v1/orders", body=body)
+    order = api("POST", "/v1/orders", body)
     log(f"order {side} {symbol} tag={tag} status={order.get('status')}")
     return order
 
@@ -197,7 +207,7 @@ def buy_tranche(state, basket, equity, scale):
             continue
         send_order(state, symbol, "buy", notional=notional)
         entries.setdefault(symbol, []).append({
-            "notional": notional,
+            "notional": round(notional, 2),
             "tag_counter": state["counter"],
         })
     save_state(state)
@@ -206,7 +216,7 @@ def buy_tranche(state, basket, equity, scale):
 def flatten(state, reason):
     log(f"flatten: {reason}")
     for symbol, item in positions_now().items():
-        qty = float(item.get("qty", 0))
+        qty = float(item.get("qty", 0) or 0)
         if qty > 0:
             send_order(state, symbol, "sell", qty=qty)
         elif qty < 0:
@@ -216,8 +226,8 @@ def flatten(state, reason):
 
 
 def session_plan(day):
-    hh, mm = SESSIONS[day].split(":")
-    close = int(hh) * 60 + int(mm)
+    hh, mm = map(int, SESSIONS[day].split(":"))
+    close = hh * 60 + mm
     return {
         "tranche1": 582,
         "rotate": min(840, close - 70),
@@ -233,7 +243,8 @@ def run_session(state, day):
     if start_equity is None:
         start_equity = equity_now()
         record["start_equity"] = start_equity
-    peak_pnl = float(record.get("peak_pnl", 0.0))
+        save_state(state)
+    peak_pnl = record.get("peak_pnl", 0.0)
 
     while True:
         now = et_now()
@@ -260,12 +271,12 @@ def run_session(state, day):
             break
 
         for symbol, item in positions_now().items():
-            qty = float(item.get("qty", 0))
-            cost = float(item.get("avg_entry_price") or 0)
+            qty = float(item.get("qty", 0) or 0)
+            cost = float(item.get("avg_entry_price", 0) or 0)
             mark = float(item.get("market_price") or item.get("current_price") or 0)
             if qty > 0 and cost > 0 and mark > 0 and (mark / cost - 1.0) <= NAME_STOP:
                 send_order(state, symbol, "sell", qty=qty)
-                log(f"name stop {symbol} qty={qty} mark={mark} cost={cost}")
+                log(f"name stop {symbol}: mark={mark} cost={cost} ret={mark / cost - 1.0:.4f}")
 
         if minute >= plan["flatten"]:
             flatten(state, "pre-close")
@@ -273,7 +284,7 @@ def run_session(state, day):
             save_state(state)
             break
         if minute >= plan["rotate"] and not record.get("tranche1"):
-            log(f"late start for {day}, skipping")
+            log(f"late start on {day}, skipping")
             record["done"] = "late_skip"
             save_state(state)
             break
@@ -282,16 +293,18 @@ def run_session(state, day):
             basket, scale = pick_basket(ranked)
             record["basket"] = basket
             record["scale"] = scale
-            log(f"tranche1 basket={basket} scale={scale}")
+            log(f"tranche1 {day}: basket={basket} scale={scale}")
             buy_tranche(state, basket, equity, scale)
             record["tranche1"] = True
             save_state(state)
         elif minute >= plan["rotate"] and not record.get("rotate"):
-            ranked = {r["symbol"]: r for r in score_universe()}
+            ranked_map = {r["symbol"]: r for r in score_universe()}
             for symbol, item in positions_now().items():
-                qty = float(item.get("qty", 0))
-                if qty > 0 and symbol in ranked and ranked[symbol]["today"] < -0.006:
+                qty = float(item.get("qty", 0) or 0)
+                info = ranked_map.get(symbol)
+                if qty > 0 and info and info["today"] < -0.006:
                     send_order(state, symbol, "sell", qty=qty)
+                    log(f"rotate sell {symbol}: today={info['today']:.4f}")
             record["rotate"] = True
             save_state(state)
 
@@ -299,7 +312,7 @@ def run_session(state, day):
 
     record["end_equity"] = equity_now()
     save_state(state)
-    log(f"session {day} ended end_equity={record['end_equity']:.2f}")
+    log(f"session {day} end: start={start_equity:.2f} end={record['end_equity']:.2f} done={record.get('done')}")
 
 
 def dry_run_once():
@@ -317,7 +330,7 @@ def dry_run_once():
         notional = equity * per_name * scale
         if notional < 200:
             continue
-        print(f"intended buy {symbol} notional={notional:.2f}")
+        print(f"intended order: buy {symbol} notional={notional:.2f}")
     return 0
 
 
@@ -325,19 +338,20 @@ def main():
     if "--dry-run-once" in sys.argv:
         return dry_run_once()
     if not os.environ.get("CT_API_KEY") or len(os.environ.get("COMMIT8", "")) < 8:
-        sys.stderr.write("error: CT_API_KEY and COMMIT8 (>=8 chars) are required\n")
+        print("CT_API_KEY and COMMIT8 (>=8 chars) are required", file=sys.stderr)
         return 2
     state = load_state()
-    log(f"bot up counter={state.get('counter', 0)} dry_run={DRY_RUN}")
+    log(f"bot up: counter={state.get('counter', 0)} dry_run={DRY_RUN}")
     while True:
         now = et_now()
         today = now.strftime("%Y-%m-%d")
         minute = now.hour * 60 + now.minute
-        if today in SESSIONS and minute >= 575 and not state.get("days", {}).get(today, {}).get("done"):
+        done = state.get("days", {}).get(today, {}).get("done")
+        if today in SESSIONS and minute >= 575 and not done:
             try:
                 run_session(state, today)
-            except Exception as exc:
-                log(f"run_session error: {exc}")
+            except Exception as err:
+                log(f"session error on {today}: {err}")
                 time.sleep(120)
         if today > max(SESSIONS):
             log("all sessions complete")

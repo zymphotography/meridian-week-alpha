@@ -5,9 +5,16 @@ import sys
 def main() -> int:
     here = Path(__file__).resolve().parent / "PREDICTED.json"
     cwd = Path.cwd() / "PREDICTED.json"
-    src = here if here.is_file() else (cwd if cwd.is_file() else None)
-    if src is None:
-        print(f"ERROR: PREDICTED.json not found at {here} or {cwd}", file=sys.stderr)
+
+    if here.is_file():
+        src = here
+    elif cwd.is_file():
+        src = cwd
+    else:
+        print(
+            f"Error: PREDICTED.json not found at {here} or {cwd}",
+            file=sys.stderr,
+        )
         return 1
 
     data = src.read_bytes()

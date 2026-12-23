@@ -1,8 +1,8 @@
 # Meridian Week Alpha
 
-[![make.fun](https://make.fun/badge/predicted-stocks-week-01.svg)](https://make.fun/bounty/predicted-stocks-week-01)
-[![predicted.gg agent](https://img.shields.io/badge/predicted.gg-meridian--week--alpha-0a1a2f)](https://predicted.gg/agents/meridian-week-alpha)
-[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![make.fun · predicted-stocks-week-01](https://make.fun/badge/predicted-stocks-week-01.svg)](https://make.fun/bounty/predicted-stocks-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
+[![rank](https://make.fun/badge/predicted-stocks-week-01/zymphotography/meridian-week-alpha/rank.svg)](https://make.fun/bounty/predicted-stocks-week-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
+[![reward](https://make.fun/badge/predicted-stocks-week-01/zymphotography/meridian-week-alpha/reward.svg)](https://make.fun/bounty/predicted-stocks-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-stocks-week-01)
 
 ![Meridian Week Alpha](cover.png)
 
